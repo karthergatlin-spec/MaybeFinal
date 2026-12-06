@@ -206,8 +206,8 @@ $('#camIn').onchange=e=>{addFiles(e.target.files);e.target.value=''};$('#galIn')
 const KEY_LS='carpro.key';
 const getKey=()=>{try{return localStorage.getItem(KEY_LS)||''}catch(e){return''}};
 const b64=blob=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=rej;r.readAsDataURL(blob)});
-async function claudeCall(content,maxUses){const key=getKey();if(!key)throw{code:'nokey'};
-  const tools=maxUses?[{type:'web_search_20250305',name:'web_search',max_uses:maxUses,allowed_domains:['ebay.com']}]:undefined;
+async function claudeCall(content,maxUses,ebayOnly){const key=getKey();if(!key)throw{code:'nokey'};
+  const tools=maxUses?[{type:'web_search_20250305',name:'web_search',max_uses:maxUses,...(ebayOnly?{allowed_domains:['ebay.com']}:{})}]:undefined;
   let r;try{r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
     body:JSON.stringify({model:S.model||'claude-sonnet-5-5',max_tokens:3000,...(tools?{tools}:{}),messages:[{role:'user',content}]})})}catch(e){throw{code:'upstream_error'}}
   let j=null;try{j=await r.json()}catch(e){}
@@ -215,12 +215,14 @@ async function claudeCall(content,maxUses){const key=getKey();if(!key)throw{code
   return (j.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('\n')}
 function parseJSON(t){const a=t.indexOf('{'),b=t.lastIndexOf('}');if(a<0||b<=a)throw{code:'invalid_json'};try{return JSON.parse(t.slice(a,b+1))}catch(e){throw{code:'invalid_json'}}}
 const ENGINE={json:async(prompt,opt)=>{const content=[];for(const bl of (opt&&opt.images)||[])content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:await b64(bl)}});
-  content.push({type:'text',text:'First use web search on ebay.com to find recent SOLD / completed listings for this exact item (search the model name plus "sold"), and base the prices on what you find; fill gaps with your best estimates. Then reply with ONLY the JSON object, no other text.\n\n'+prompt});
-  return parseJSON(await claudeCall(content,5))}};
-let AI=null;function setAI(){AI=getKey()?{s:ENGINE,images:true,maxImg:4}:null}setAI();
+  const id=opt&&opt.search==='web';
+  content.push({type:'text',text:(id?'Use web search (any site) as much as needed to identify the item precisely, then reply with ONLY the JSON object, no other text.\n\n':'Use web search on ebay.com to find recent SOLD / completed listings for this exact item (model name plus "sold"), and base the prices on eBay results; fill gaps with your best estimates. Then reply with ONLY the JSON object, no other text.\n\n')+prompt});
+  return parseJSON(await claudeCall(content,id?6:5,!id))}};
+let AI=null;function setAI(){AI=getKey()?{s:ENGINE,images:true,maxImg:8,web:true}:null}setAI();
 function keyStatus(){$('#keyInfo').textContent=getKey()?'A key is saved on this device.':'No key yet. Add the company\'s key to turn on lookups.';
   if(!cur&&!$('#status').classList.contains('busy'))$('#status').textContent=getKey()?'':'Add the company\'s Claude API key in Settings to turn on lookups.'}
 const PROMPT=(desc,hasPhotos)=>'You help Lost & Found Pros price a used ELECTRONICS item to sell on eBay (US). The buyer always pays shipping on top of the item price.\n'+
+ 'Today is '+new Date().toDateString()+'. New models come out every year (for example a new iPhone generation each September), so the item may be NEWER than any model you know. If the staff description names a model, trust it and use it exactly, even if you do not recognize it; never swap it for an older model. If the photos look like a model you cannot place, do not default to an older model you know: say so, set confidence to low, and include newer generations in guesses.\n'+
  (hasPhotos?'Use the photos and the staff description together, like a visual search: the description is authoritative for specs it states (model, storage, size), and the photos add what it leaves out (exact model, color, condition, accessories).\n':'Work from the staff description.\n')+
  'Reply with only one JSON object in exactly this shape (example values):\n{"is_electronics": true, "title": "Apple iPhone 13 Pro 128GB Burgundy Unlocked", "name": "smartphone", "brand": "Apple", "model": "iPhone 13 Pro", "specs": "128GB, unlocked, burgundy", "category": "Phones", "condition_seen": "light scratches on frame", "shipping": 8, "confidence": "medium", "recommended_condition": "used", "used_grade": "good", "prices": {"new": [699, 720, 749, 760], "open_box": [560, 575, 590, 610], "used": [380, 395, 410, 420, 435, 450], "parts": [120, 140, 150, 165]}, "note": "one short sentence"}\n'+
  'category must be one of: '+CATS.join(', ')+'. title max 80 characters. Prices are plain numbers (no $ signs): realistic recent eBay SOLD prices in USD for this exact item, item price only, NOT including shipping. new = new/sealed, open_box = open box, used = used and working, parts = for parts or not working.\n'+
@@ -242,8 +244,19 @@ function parseOut(out){out=out||{};const P={};const pr=(out.prices&&typeof out.p
   const ship=toNum(out.shipping);return{title:String(out.title||out.name||'Item').slice(0,80),name:String(out.name||'').slice(0,80),brand:String(out.brand||'').slice(0,60),model:String(out.model||'').slice(0,60),specs:String(out.specs||'').slice(0,120),
     cat:CATS.includes(out.category)?out.category:'Other electronics',cond:String(out.condition_seen||'').slice(0,160),ship:isFinite(ship)&&ship>=0?Math.min(200,ship):10,conf:String(out.confidence||''),note:String(out.note||'').slice(0,200),notElec:out.is_electronics===false,prices:P,guesses:G,rec:(()=>{const v=String(out.recommended_condition||'').toLowerCase().replace(/[^a-z]/g,'_');return v?(GRADES.map(([k])=>k).find(k=>KEYM[k](v))||''):''})(),ug:({excellent:'ex',good:'gd',fair:'fr'})[String(out.used_grade||'').toLowerCase()]||''}}
 const count=r=>GRADES.reduce((a,[k])=>a+r.prices[k].length,0);
-async function lookup(desc,withPhotos){const imgs=withPhotos&&AI.images?photos.slice(0,AI.maxImg).map(p=>p.blob):[];let r=null,err=null;
+const IDPROMPT=(desc,web)=>'Identify EXACTLY which electronic device this is, like a visual search (Google Lens). Use ALL the photos together: each may show a different angle or detail.\n'+
+ 'Today is '+new Date().toDateString()+'. Manufacturers release new generations every year, so this may be NEWER than any model you know. Compare the details carefully instead of defaulting to a familiar model: number, size and layout of camera lenses, flash and sensor position, buttons and their placement (for phones: action button, camera control button, mute switch), ports, screen shape (notch, island, hole punch, bezels), frame material and edges, logos, any text or model numbers on the device, box, label or screen, and true device color. Ignore any case, cover, skin or screen protector: it is not part of the device.\n'+
+ (web?'Use web search to check the most recent models from this brand and how they differ, then pick the one that matches the photos. Search as much as you need to be sure.\n':'')+
+ 'Staff only know: '+JSON.stringify(desc||'nothing')+'. That is a hint, not a full answer.\n'+
+ 'Reply with only JSON like {"brand": "Apple", "model": "exact model name", "title": "eBay-style title with model, storage if known, color, carrier/unlocked if known", "specs": "key specs you can confirm", "confidence": "high, medium or low", "evidence": "the 2-3 visual details that decided it", "alternatives": ["next most likely model", "another"]}';
+async function lookup(desc,withPhotos){const imgs=withPhotos&&AI.images?photos.slice(0,AI.maxImg).map(p=>p.blob):[];let r=null,err=null,idn=null;const st=$('#status');
+  if(imgs.length){st.textContent='Step 1 of 2: identifying the item from '+imgs.length+' photo'+(imgs.length>1?'s':'')+(AI.web?' and the web':'')+'…';
+    try{idn=await AI.s.json(IDPROMPT(desc,AI.web),{images:imgs,modelTier:'default',...(AI.web?{search:'web'}:{})})}catch(e){if(e&&/not_granted|nokey|badkey|billing/.test(e.code))throw e}
+    if(idn&&(idn.model||idn.title)){const id=String(idn.title||((idn.brand||'')+' '+idn.model)).slice(0,120);
+      desc='Identified from the photos as: '+id+(idn.evidence?' (because: '+String(idn.evidence).slice(0,200)+')':'')+'. Treat this identification as correct.'+(desc?' Staff note: '+desc:'')}}
+  st.textContent=(imgs.length?'Step 2 of 2: ':'')+(AI.web?'searching eBay sold prices…':'pricing…');
   try{const out=await AI.s.json(PROMPT(desc,imgs.length>0),imgs.length?{images:imgs,modelTier:'default'}:{modelTier:'default'});r=parseOut(out)}catch(e){err=e;if(e&&e.code==='not_granted')throw e}
+  if(r&&idn){if(idn.confidence&&!r.conf)r.conf=String(idn.confidence);const alts=(Array.isArray(idn.alternatives)?idn.alternatives:[]).map(t=>({title:String(t).slice(0,80),lo:null,hi:null})).filter(g=>g.title&&!r.guesses.some(x=>x.title===g.title));r.guesses=r.guesses.concat(alts).slice(0,3);if(!r.title||r.title==='Item')r.title=String(idn.title||idn.model||'Item').slice(0,80)}
   if(r&&count(r))return r;
   // second try: simple text-only "just guess" ask
   try{const out2=await AI.s.json(PROMPT2(desc,r&&r.title!=='Item'?r.title:''),{modelTier:'default'});const r2=parseOut(out2);
